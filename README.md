@@ -67,7 +67,7 @@ The dataset used is the **NHTSA Crash Report Sampling System (CRSS) 2019**. It i
 
 # 6. What You'll See When You Run It
 
-**Terminal Output ** You'll get a table showing how each model performed, Bar Chart, SHAP Balues and ROC curves:
+**Terminal Output ** You'll get a table showing how each model performed, Bar Chart, SHAP values and ROC curves:
 
 | Model | Accuracy | Recall | Precision | F1 Score | ROC-AUC |
 |---|---|---|---|---|---|
