@@ -1,6 +1,6 @@
 # 1. Project Overview
 
-This project implements and evaluates the ensemble learning framework proposed in Samerei et al. (2024). The objective is to predict the injury severity of pile-up crashes by analyzing real-time traffic, environmental, and human factors. While the original study focused on an Iranian freeway corridor, this implementation adapts the methodology to the US Midwest (NHTSA Region 4) using the 2019 CRSS dataset.
+This project implements and evaluates the ensemble learning framework proposed in Samerei et al. (2024). The objective is to predict the injury severity of pile-up crashes by analyzing real-time traffic, environmental, and human factors. While the original study focused on an Iranian freeway corridor, this implementation adapts the methodology to the US nationwide using the 2019 CRSS dataset.
 
 ---
 
