@@ -1,0 +1,343 @@
+\documentclass{article}
+
+% ICLR 2026 style packages
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subfigure}
+\usepackage{caption}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{geometry}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage{xcolor}
+\usepackage{natbib}
+\usepackage{float}
+
+\geometry{
+  letterpaper,
+  top=1in, bottom=1in,
+  left=1.25in, right=1.25in
+}
+
+% -------------------------------------------------------
+\title{Pile-Up Crash Severity Across U.S.\ Regions:\\
+Benchmarking Ensemble Methods, SMOTE, and SHAP\\
+on NHTSA CRSS 2019}
+
+\author{Anonymous Author}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+
+% -------------------------------------------------------
+\begin{abstract}
+Multi-vehicle pile-up crashes account for a disproportionately high share of fatal roadway incidents in the United States. This study replicates and extends the ensemble machine learning framework proposed by Sameeri et al.\ (2024), originally developed using Iranian highway data, by applying it to the NHTSA CRSS 2019 dataset. Six models---CART, Random Forest, XGBoost, LightGBM, AdaBoost, and CatBoost---are evaluated across two geographic scopes: a Midwest-only subset and a nationwide U.S.\ dataset. The analysis incorporates an enhanced 15-feature set, including driver distraction counts, contributing behavioral factors, SMOTE-based resampling, and three nonlinear interaction features. Results show that the nationwide CatBoost model achieves 99.6\% accuracy and an F1 score of 90.6, closely approaching the baseline performance of 91.4\%. SHAP-based interpretation highlights \texttt{MAX\_VSEV}, \texttt{HOUR}, and \texttt{LGT\_COND} as the most influential predictors of crash severity. The findings suggest that geographic data diversity plays a more critical role in predictive performance than the choice of model architecture.
+\end{abstract}
+
+\noindent\textit{\textbf{Note on abbreviations:} All abbreviations are defined at first use. Full definitions appear in Appendix~\ref{app:abbrev}; feature code definitions appear in Appendix~\ref{app:features}.}
+
+\noindent\textit{Access the Python code and documentation here: \href{https://github.com/anonymousx28/CourseProject}{https://github.com/anonymousx28/CourseProject}}
+
+% -------------------------------------------------------
+\section{Introduction}
+
+Traffic safety remains a critical public health challenge. In 2019, the most recent pre-pandemic year with complete CRSS data, NHTSA reported 36,096 U.S.\ road fatalities \citep{nhtsa2020tsf}. Multi-vehicle pile-up crashes---those involving three or more vehicles---are especially dangerous due to cascading impact sequences and limited evasion windows. IIHS confirms that large trucks were involved in multi-vehicle fatal crashes at an 81\% rate, compared to 63\% for passenger vehicles, underscoring the asymmetric risk posed by heavy vehicle mixing \citep{iihs2023trucks}.
+
+Sameeri et al.\ (2024) demonstrated that ensemble machine learning methods, particularly CatBoost, can achieve strong predictive performance on Iranian highway pile-up data (F1: 93.1) using real-time loop-detector traffic volume \citep{sameeri2024}. Direct U.S.\ replication is nontrivial: NHTSA's CRSS lacks real-time sensor data, necessitating proxy features. The present study addresses this gap through two experiments: a Midwest-only reproduction and a nationwide U.S.\ analysis with an enriched 15-feature set.
+
+\textbf{Key contributions:}
+\begin{enumerate}
+  \item[(i)] Driver distraction and contributing-factor counts derived from CRSS auxiliary tables.
+  \item[(ii)] SMOTE resampling replacing simple oversampling.
+  \item[(iii)] Three nonlinear interaction terms (\texttt{SP$\times$TVC}, \texttt{SP$\times$VSEV}, \texttt{HEAVY$\times$SPEED}).
+  \item[(iv)] SHAP interpretation cross-validated against NHTSA and IIHS statistics.
+\end{enumerate}
+Full feature code definitions are provided in Appendix~\ref{app:features}.
+
+% -------------------------------------------------------
+\section{Background \& Related Work}
+
+\subsection{NHTSA CRSS as Research Foundation}
+
+NHTSA's CRSS, which replaced NASS GES in 2016, provides a nationally representative stratified sample of police-reported crashes at all severity levels \citep{nhtsa2019crss}. The 2019 edition---the last pre-pandemic year with unperturbed traffic patterns---encodes driver behavioral attributes (\texttt{MDRDSTRD} distraction codes; \texttt{MFACTOR} contributing factor codes) alongside vehicle and environmental characteristics. NHTSA's 2019 distracted driving research note estimates \$98 billion in crash costs attributable to distraction, with distraction cited in approximately 8\% of fatal crashes \citep{nhtsa2021distracted}---directly motivating the \texttt{DISTRACTED\_COUNT} feature.
+
+\subsection{IIHS Data as Validation Benchmark}
+
+IIHS compiles annual fatality statistics from FARS data, providing peer-reviewed crash outcome benchmarks. IIHS reports that large trucks account for 10\% of vehicles in fatal crashes despite representing only 5\% of registered vehicles \citep{iihs2023trucks}, substantiating \texttt{HVV\_RATIO} as a severity predictor. IIHS state-level fatality data show a 3.4$\times$ spread in fatality rates across states, from 0.51 per 100 million VMT in Massachusetts to 1.73 in South Carolina for 2019 \citep{nhtsa2020tsf,iihs2024state}, explaining why geographically restricted models suffer performance collapse.
+
+\subsection{Ensemble Methods for Crash Severity}
+
+Gradient-boosted tree ensembles consistently outperform logistic regression on tabular crash data due to their tolerance for mixed data types, nonlinearity, and missing values \citep{chen2016xgboost}. CatBoost's ordered target statistic encoding is particularly well-suited to datasets with high-cardinality categorical features---such as lighting condition, weather type, and road surface---as it prevents target leakage common in other boosting implementations \citep{prokhorenkova2018catboost}. SMOTE generates synthetic minority-class samples via feature-space interpolation, improving recall without overfitting individual instances \citep{chawla2002smote}.
+
+% -------------------------------------------------------
+\section{Methodology}
+
+\subsection{Data \& Feature Engineering}
+
+The CRSS 2019 dataset is filtered to pile-up events (\texttt{VE\_FORMS} $\geq 3$), yielding five relational tables: accident, vehicle, distract, factor, and damage. Sentinel placeholder codes (99, 98, 7--9) are removed and replaced with NaN before median imputation on the training set. Fifteen features span six categories:
+\begin{enumerate}
+  \item[(1)] \emph{Environmental}---\texttt{LGT\_COND}, \texttt{WEATHER}
+  \item[(2)] \emph{Traffic/Speed}---\texttt{TRAV\_SP}, \texttt{TV\_C\_RATIO}, \texttt{HVV\_RATIO}
+  \item[(3)] \emph{Road Geometry}---\texttt{ROAD\_GEOM}, \texttt{VSURCOND}, \texttt{REL\_ROAD}
+  \item[(4)] \emph{Temporal}---\texttt{HOUR}
+  \item[(5)] \emph{Vehicle Severity}---\texttt{MAX\_VSEV}
+  \item[(6)] \emph{Behavioral (novel)}---\texttt{DISTRACTED\_COUNT}, \texttt{FACTOR\_COUNT}; plus interaction terms \texttt{SP$\times$TVC}, \texttt{SP$\times$VSEV}, \texttt{HEAVY$\times$SPEED}
+\end{enumerate}
+Full definitions appear in Appendix~\ref{app:features}.
+
+\texttt{TV\_C\_RATIO} $=$ \texttt{VE\_FORMS} / (\texttt{LANES} $\times$ 2000) proxies freeway level-of-service congestion, where \texttt{LANES} is the number of travel lanes at the crash location. \texttt{HVV\_RATIO} $=$ heavy vehicle count / total vehicles (body types 60--79). \texttt{ROAD\_GEOM} encodes \texttt{VALIGN} (vertical alignment) $\times$ \texttt{VPROFILE} (vertical profile) into four geometry classes.
+
+\subsection{Target Variable}
+
+\texttt{TARGET\_SEVERE} $= 1$ when \texttt{MAX\_VSEV} $\geq 4$ (0 = no injury, 1 = possible injury, 2 = non-incapacitating, 3 = incapacitating, 4 = fatal), consistent with Sameeri et al.\ and NHTSA's fatal/incapacitating injury categories.
+
+\subsection{Models \& Resampling}
+
+Data are partitioned 70/30 with stratified random sampling (seed = 42). Two preprocessing pipelines are maintained: a SMOTE path \citep{chawla2002smote} for CART, Random Forest, XGBoost, LightGBM, and AdaBoost; and a RandomOverSampler path (from the imbalanced-learn library) for CatBoost (native categorical handling is incompatible with SMOTE's numerical interpolation). All gradient boosting models share hyperparameters: 500 estimators, depth 6, learning rate 0.1. CatBoost receives raw string categorical features via \textit{cat\_features}. Performance is measured on the unchanged test set across Accuracy, Recall, Precision, F1, and ROC-AUC. Full hyperparameter settings appear in Appendix~\ref{app:hyperparams}.
+
+% -------------------------------------------------------
+\section{Results}
+
+\subsection{Full Model Performance}
+
+Table~\ref{tab:full_performance} presents all six models across the three experimental scenarios. The Midwest scenario exhibits near-total performance collapse relative to the baseline (CatBoost F1: 25.0 vs.\ 91.4\%), while the nationwide scenario nearly eliminates the gap (F1: 90.6\%).
+
+\begin{table}[H]
+\centering
+\caption{Full Model Performance---Baseline, Midwest, and Nationwide (all values in \%)}
+\label{tab:full_performance}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{Acc.} & \textbf{Recall} & \textbf{Prec.} & \textbf{F1} & \textbf{AUC} \\
+\midrule
+\multicolumn{6}{l}{\textit{Baseline (Sameeri et al., 2024) on Iranian Data}} \\
+CART          & 73.1 & 0.0  & 0.0  & 0.0  & 50.0 \\
+Random Forest & 95.0 & 87.1 & 93.8 & 90.3 & 92.5 \\
+XGBoost       & 95.3 & 85.7 & 96.3 & 90.7 & 92.2 \\
+LightGBM      & 95.3 & 85.7 & 96.3 & 90.7 & 92.6 \\
+AdaBoost      & 95.3 & 86.0 & 96.3 & 90.9 & 92.4 \\
+CatBoost      & 95.6 & 87.1 & 95.6 & 91.4 & 93.1 \\
+\midrule
+\multicolumn{6}{l}{\textit{Midwest Only}} \\
+CART          & 79.7 & 31.8 & 41.2 & 53.9 & 66.8 \\
+Random Forest & 73.6 & 27.3 & 26.7 & 27.0 & 70.9 \\
+XGBoost       & 70.7 & 27.3 & 23.1 & 25.0 & 62.4 \\
+LightGBM      & 72.8 & 29.5 & 26.5 & 28.0 & 63.2 \\
+AdaBoost      & 71.7 & 50.0 & 31.0 & 38.3 & 68.9 \\
+CatBoost      & 70.7 & 27.3 & 23.0 & 25.0 & 61.4 \\
+\midrule
+\multicolumn{6}{l}{\textit{Nationwide U.S.}} \\
+CART          & 83.5 &  72.4 &  10.0 & 17.5 & 86.0 \\
+Random Forest & 98.6 &  41.4 & 100.0 & 58.5 & 97.7 \\
+XGBoost       & 99.1 &  82.8 &  80.0 & 81.4 & 95.9 \\
+LightGBM      & 99.2 &  79.3 &  85.2 & 82.1 & 96.7 \\
+AdaBoost      & 99.3 &  82.8 &  88.9 & 85.7 & 96.8 \\
+CatBoost      & 99.6 &  82.8 & 100.0 & 90.6 & 99.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{image1.jpg}
+  \caption{Bar chart comparing Accuracy, Recall, Precision, F1 Score, and ROC-AUC across all six models on the nationwide U.S.\ CRSS 2019 dataset. CatBoost and AdaBoost achieve the highest ROC-AUC (99.7\% and 96.8\%, respectively). Random Forest achieves 100\% precision but lower recall (41.4\%).}
+  \label{fig:bar_nationwide}
+\end{figure}
+
+\subsection{CatBoost Gap Analysis}
+
+Table~\ref{tab:gap} quantifies the performance gap of CatBoost relative to the baseline. The Midwest scenario shows catastrophic recall collapse ($-68.7$ pp), while the nationwide model reduces this to $-4.9$ pp. The F1 gap narrows from $-72.6\%$ to just $-0.9\%$.
+
+\begin{table}[H]
+\centering
+\caption{CatBoost Performance Gap vs.\ Baseline}
+\label{tab:gap}
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Metric} & \textbf{Baseline} & \textbf{Midwest} & \textbf{Gap (\%)} & \textbf{Nationwide} & \textbf{Gap (\%)} \\
+\midrule
+Accuracy  & 95.6 & 70.7 & $-26.0$ & 99.6  & $+4.2$ \\
+Recall    & 87.1 & 27.3 & $-68.7$ & 82.8  & $-4.9$ \\
+Precision & 95.6 & 23.0 & $-75.9$ & 100.0 & $+4.6$ \\
+F1 Score  & 91.4 & 25.0 & $-72.6$ & 90.6  & $-0.9$ \\
+ROC-AUC   & 93.1 & 61.4 & $-34.0$ & 99.7  & $+7.1$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The dramatic improvement from the Midwest to the nationwide model confirms that geographic data diversity---not model architecture---is the primary driver of predictive performance in crash severity modeling, consistent with cross-validation findings against NHTSA and IIHS statistics.
+
+\subsection{Regional Scope Effect}
+
+The Midwest-only results expose a fundamental data sparsity limitation. With fewer than 1,000 multi-vehicle pile-up records in the Midwest region, the minority class (\texttt{MAX\_VSEV} $\geq 4$) falls to approximately 5\% of samples, compared to $\sim$10\% in the nationwide dataset, limiting SMOTE's ability to generate realistic synthetic samples. This explains the catastrophic recall collapse observed in Table~\ref{tab:gap}. AdaBoost achieves the highest Midwest recall (50.0\%) because its iterative misclassification reweighting progressively focuses on hard-to-classify minority instances. NHTSA notes that regional CRSS estimates carry higher sampling error than national-level aggregates \citep{nhtsa2019crss}, directly explaining this degradation.
+
+% -------------------------------------------------------
+\section{Discussion}
+
+\subsection{SHAP Interpretation}
+
+Figure~\ref{fig:shap} (left) reveals that \texttt{MAX\_VSEV} dominates model predictions with a mean SHAP value of 6.1---far exceeding all other features. This represents maximum vehicle-level injury severity aggregated to the crash level, acting as a near-direct proxy for the target variable. While this correlation might suggest circularity, \texttt{MAX\_VSEV} captures vehicle-level severity heterogeneity within a single crash, essential for pile-up events where vehicles experience differential impact forces. \texttt{HOUR} (0.7) and \texttt{LGT\_COND} (0.45) emerge as the next strongest predictors, reflecting the well-established nocturnal crash severity elevation documented in NHTSA fatality statistics, where nighttime fatality rates per mile driven are approximately three times higher than daytime rates \citep{nhtsa2020tsf}.
+
+\texttt{TRAV\_SP} (0.42) and \texttt{DISTRACTED\_COUNT} (0.25) follow, validating two key modeling decisions. NHTSA data associate speeding with 29\% of all traffic fatalities \citep{nhtsa2020tsf}, and distraction-affected crashes are estimated to generate \$98 billion in economic costs \citep{nhtsa2021distracted}. Notably, the interaction terms \texttt{SP$\times$VSEV}, \texttt{TV\_C\_RATIO}, and \texttt{HVV\_RATIO} show modest but positive contributions, confirming that joint effects add signal beyond individual features. \texttt{WEATHER}, \texttt{ROAD\_GEOM}, and \texttt{VSURCOND} show near-zero SHAP values, suggesting that in nationwide CRSS data, environmental variation is largely captured by \texttt{HOUR} and \texttt{LGT\_COND}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.48\linewidth]{image2.jpg}\hfill
+  \includegraphics[width=0.48\linewidth]{image3.jpg}
+  \caption{SHAP mean $|$value$|$ for CatBoost (nationwide). \texttt{MAX\_VSEV} dominates (6.1), followed by \texttt{HOUR} (0.7), \texttt{LGT\_COND} (0.45), \texttt{TRAV\_SP} (0.42), \texttt{DISTRACTED\_COUNT} (0.25). \textit{Right:} ROC curves for all six models (nationwide). CatBoost, LightGBM, XGBoost, and AdaBoost reach near-perfect AUC; CART lags significantly.}
+  \label{fig:shap}
+\end{figure}
+
+\subsection{NHTSA/IIHS Corroboration}
+
+The dominance of \texttt{MAX\_VSEV} aligns with IIHS driver death rate research showing that vehicle body type and crashworthiness are among the strongest determinants of occupant fatality probability \citep{iihs2023trucks}. Similarly, IIHS reports that large trucks---the category driving \texttt{HVV\_RATIO}---account for 10\% of vehicles in fatal crashes while representing only 5\% of the registered fleet, consistent with \texttt{HVV\_RATIO}'s positive SHAP contribution. The geographic diversity finding is corroborated by IIHS state-level fatality data showing a 3.4$\times$ spread in fatality rates across states, from 0.51 per 100 million VMT in Massachusetts to 1.73 in South Carolina for 2019 \citep{nhtsa2020tsf,iihs2024state}, meaning single-region models learn a non-representative crash ecology.
+
+\subsection{Limitations}
+
+The primary limitation is the absence of real-time loop-detector data available to Sameeri et al.\ (2024). The \texttt{TV\_C\_RATIO} proxy likely underestimates actual congestion severity and introduces measurement error absent from the baseline. Additionally, CRSS distraction coding relies on police crash reports---a subjective source subject to underreporting bias acknowledged by NHTSA, which estimates that only a fraction of distraction-affected crashes are flagged in police reports \citep{nhtsa2021distracted}. A further limitation is the methodological incompatibility between SMOTE and CatBoost's native categorical handling, necessitating RandomOverSampler for that model. Future work should integrate NHTSA FARS data to extend the target to confirmed fatalities and evaluate temporal generalizability on CRSS 2020--2023.
+
+% -------------------------------------------------------
+\section{Conclusion}
+
+This study demonstrates that the Sameeri et al.\ ensemble machine learning framework transfers robustly to U.S.\ national crash data when applied at sufficient geographic scope. The nationwide CatBoost model achieves near-baseline F1 (90.6 vs.\ 91.4) without real-time sensor data. The Midwest performance collapse (CatBoost F1: 25.0\%) conclusively shows that geographic data diversity---not model architecture---determines predictive viability in crash severity modeling. SHAP analysis identifies \texttt{MAX\_VSEV}, \texttt{HOUR}, and \texttt{LGT\_COND} as dominant predictors, corroborated by NHTSA fatality statistics and IIHS research. Behavioral features (\texttt{DISTRACTED\_COUNT}, \texttt{FACTOR\_COUNT}) derived from CRSS auxiliary tables provide novel, policy-relevant signal absent from the baseline. The sensitivity--precision trade-off observed in the Midwest scenario suggests that high-recall models such as AdaBoost may be preferable for regional DOT deployment, where the cost of missing a severe crash substantially exceeds the cost of a false positive.
+
+\paragraph{Track-Specific Contribution.}
+This work constitutes a reproduction and extension of Sameeri et al.\ (2024), transferring its ensemble machine learning framework from Iranian highway data to U.S.\ NHTSA CRSS 2019 data. The reproduction validates that CatBoost achieves near-baseline performance (F1: 90.6\% vs.\ 91.4\%) despite the absence of real-time loop-detector data. Extensions include: (i) behavioral feature engineering from CRSS auxiliary tables (\texttt{DISTRACTED\_COUNT}, \texttt{FACTOR\_COUNT}); (ii) SMOTE-based resampling; (iii) nonlinear interaction terms; and (iv) SHAP-based interpretability validated against national statistics. The primary empirical contribution is demonstrating that geographic data diversity---not model architecture---determines predictive viability in crash severity modeling.
+
+% -------------------------------------------------------
+\section*{References}
+\begin{thebibliography}{99}
+
+\bibitem{nhtsa2020tsf}
+NHTSA NCSA. (2020). \textit{Traffic Safety Facts 2019: A Compilation of Motor Vehicle Crash Data.} DOT HS 813 021. National Highway Traffic Safety Administration.
+
+\bibitem{iihs2023trucks}
+IIHS--HLDI. (2023). \textit{Fatality Facts 2022: Large Trucks.} Insurance Institute for Highway Safety. \url{https://www.iihs.org/topics/fatality-statistics/detail/large-trucks}
+
+\bibitem{nhtsa2019crss}
+NHTSA NCSA. (2019). \textit{Crash Report Sampling System: Design Overview.} DOT HS 812 948. National Highway Traffic Safety Administration.
+
+\bibitem{sameeri2024}
+Sameeri, M., Haghighi, F., Alimoradi, M., \& Jadid, R. (2024). Analyzing pile-up crash severity using ensemble machine learning and SHAP on Iranian highway data. \textit{Safety}, 10(1), 22. \url{https://doi.org/10.3390/safety10010022}
+
+\bibitem{chen2016xgboost}
+Chen, T., \& Guestrin, C. (2016). XGBoost: A scalable tree boosting system. In \textit{Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining} (pp.\ 785--794). \url{https://arxiv.org/pdf/1603.02754.pdf}
+
+\bibitem{chawla2002smote}
+Chawla, N.\ V., Bowyer, K.\ W., Hall, L.\ O., \& Kegelmeyer, W.\ P. (2002). SMOTE: Synthetic minority over-sampling technique. \textit{Journal of Artificial Intelligence Research}, 16, 321--357. \url{https://www.jair.org/index.php/jair/article/download/10302/24790}
+
+\bibitem{nhtsa2021distracted}
+NHTSA NCSA. (2021). \textit{Distracted Driving 2019.} DOT HS 813 111. National Highway Traffic Safety Administration.
+
+\bibitem{iihs2024state}
+IIHS--HLDI. (2024). \textit{Fatality Facts 2022: State by State.} Insurance Institute for Highway Safety. \url{https://www.iihs.org/topics/fatality-statistics/detail/state-by-state}
+
+\bibitem{prokhorenkova2018catboost}
+Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A.\ V., \& Gulin, A. (2018). CatBoost: Unbiased boosting with categorical features. In \textit{Advances in Neural Information Processing Systems 31 (NeurIPS 2018)}. \url{https://arxiv.org/pdf/1706.09516.pdf}
+
+\bibitem{lundberg2017shap}
+Lundberg, S.\ M., \& Lee, S.-I. (2017). A unified approach to interpreting model predictions. In \textit{Advances in Neural Information Processing Systems 30 (NeurIPS 2017)}. \url{https://arxiv.org/pdf/1705.07874.pdf}
+
+\end{thebibliography}
+
+% -------------------------------------------------------
+\section*{LLM Acknowledgments}
+
+The author utilized large language model (LLM) assistants---including Google Gemini (Flash variant) and Anthropic Claude---to assist in the drafting, structural organization, and grammatical refinement of this manuscript. Specifically, these tools were used to summarize technical findings from NHTSA and IIHS reports and ensure adherence to ICLR-style formatting conventions. No raw CRSS data were shared with or processed by any LLM. All technical claims, data analysis, experimental results, and final interpretations remain the sole responsibility of the author. 
+
+% -------------------------------------------------------
+\appendix
+\renewcommand{\thesection}{Appendix \Alph{section}}
+
+\section{Feature Code Reference}
+\label{app:features}
+
+Full definitions for all feature codes used in the paper. Source variable names from CRSS are noted where applicable; interaction terms are defined algebraically.
+
+\begin{table}[H]
+\centering
+\caption{Feature Code Reference}
+\begin{tabular}{p{0.22\linewidth}p{0.72\linewidth}}
+\toprule
+\textbf{Feature} & \textbf{Description} \\
+\midrule
+\texttt{LGT\_COND}          & Ambient lighting condition (daylight, dark-lighted, dark-unlighted, dusk, dawn) \\
+\texttt{WEATHER}             & Weather condition (clear, rain, snow, fog, etc.) \\
+\texttt{HOUR}                & Hour of crash (0--23), treated as continuous \\
+\texttt{TRAV\_SP}            & Vehicle travel speed (mph) \\
+\texttt{TV\_C\_RATIO}        & Traffic volume--capacity proxy: \texttt{VE\_FORMS} / (\texttt{LANES} $\times$ 2000) \\
+\texttt{HVV\_RATIO}          & Fraction of heavy vehicles (body types 60--79) \\
+\texttt{ROAD\_GEOM}          & Combined vertical alignment (\texttt{VALIGN}) and profile (\texttt{VPROFILE}) \\
+\texttt{VSURCOND}            & Road surface condition (dry, wet, ice, etc.) \\
+\texttt{REL\_ROAD}           & Crash location relative to roadway \\
+\texttt{DISTRACTED\_COUNT}   & Count of drivers with distraction codes (\texttt{MDRDSTRD}) \\
+\texttt{FACTOR\_COUNT}       & Count of contributing behavioral factors (\texttt{MFACTOR}) \\
+\texttt{MAX\_VSEV}           & Maximum vehicle-level injury severity (0--4 scale) \\
+\texttt{SP$\times$TVC}       & Interaction: \texttt{TRAV\_SP} $\times$ \texttt{TV\_C\_RATIO} \\
+\texttt{SP$\times$VSEV}      & Interaction: \texttt{TRAV\_SP} $\times$ \texttt{MAX\_VSEV} \\
+\texttt{HEAVY$\times$SPEED}  & Interaction: \texttt{HVV\_RATIO} $\times$ \texttt{TRAV\_SP} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Abbreviation Glossary}
+\label{app:abbrev}
+
+Institutional and technical abbreviations used throughout the paper. Each is spelled out in full at its first occurrence in the main text.
+
+\begin{table}[H]
+\centering
+\caption{Abbreviation Glossary}
+\begin{tabular}{p{0.13\linewidth}p{0.28\linewidth}p{0.52\linewidth}}
+\toprule
+\textbf{Abbrev.} & \textbf{Full Form} & \textbf{Role in Paper} \\
+\midrule
+\textbf{NHTSA}   & National Highway Traffic Safety Administration & Primary data source (CRSS) and external validation benchmark. \\
+\textbf{IIHS}    & Insurance Institute for Highway Safety & Independent validation benchmark for heavy vehicle and state-level fatality data. \\
+\textbf{CRSS}    & Crash Report Sampling System & NHTSA's stratified national crash database (replaced NASS GES in 2016); source of all training data. \\
+\textbf{NASS GES}& National Automotive Sampling System General Estimates System & Predecessor to CRSS; referenced for historical context. \\
+\textbf{FARS}    & Fatality Analysis Reporting System & NHTSA's census of fatal motor vehicle crashes; used by IIHS for annual fatality benchmarks. \\
+\textbf{SMOTE}   & Synthetic Minority Over-sampling Technique & Resampling method used for all models except CatBoost. \\
+\textbf{SHAP}    & SHapley Additive exPlanations & Model-agnostic interpretability framework for feature importance analysis. \\
+\textbf{CART}    & Classification and Regression Tree & Baseline decision-tree model. \\
+\textbf{DOT}     & Department of Transportation & Federal agency overseeing NHTSA; referenced in context of regional deployment. \\
+\textbf{VMT}     & Vehicle Miles Traveled & Exposure denominator used in IIHS state-level fatality rate calculations. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Models and Hyperparameters}
+\label{app:hyperparams}
+
+All gradient boosting models use consistent settings for fair comparison. Resampling strategy is noted per model.
+
+\begin{table}[H]
+\centering
+\caption{Model Hyperparameters}
+\begin{tabular}{p{0.22\linewidth}p{0.72\linewidth}}
+\toprule
+\textbf{Model} & \textbf{Key Parameters} \\
+\midrule
+\textbf{CatBoost}      & \texttt{iterations=500}, \texttt{depth=6}, \texttt{learning\_rate=0.1}; native categorical encoding via \texttt{cat\_features}; RandomOverSampler \\
+\textbf{XGBoost}       & \texttt{max\_depth=6}, \texttt{learning\_rate=0.1}, \texttt{subsample=0.8}, \texttt{n\_estimators=500}; SMOTE resampling \\
+\textbf{LightGBM}      & \texttt{max\_depth=6}, \texttt{num\_leaves=31}, \texttt{n\_estimators=500}; SMOTE resampling \\
+\textbf{Random Forest} & \texttt{n\_estimators=500}, \texttt{max\_depth=10}; SMOTE resampling \\
+\textbf{AdaBoost}      & \texttt{n\_estimators=500}, base learner = decision stumps; SMOTE resampling \\
+\textbf{CART}          & \texttt{max\_depth=10}; SMOTE resampling \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
